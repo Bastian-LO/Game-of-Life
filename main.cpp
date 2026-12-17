@@ -1,27 +1,36 @@
+// COMPILER AVEC : g++ -o jeu main.cpp -lgdi32
+
 #include <windows.h>
 #include <profileapi.h>
 #include <vector>
 #include <cmath>
 #include <random>
 #include <algorithm>
+#include <windowsx.h>
+#include <string>
 
+// Fenêtre
 HWND hWnd;
 
+// Position dans la fenêtre
 struct Position {
     float x;
     float y;
 };
 
+// Vélocité (déplacement vers chaque axe)
 struct Velocity {
     float vx;
     float vy;
 };
 
+// Longueur et largeur des bonhommes
 struct Size {
     float length;
     float height;
 };
 
+// Valeurs Big Five (à améliorer ultérieurement avec les facettes)
 struct Personality {
     float open;
     float cons;
@@ -30,18 +39,22 @@ struct Personality {
     float nevr;
 };
 
+// Valeurs dynamiques associées à la personnalité et aux stimulis externes
 struct Mood {
     float soci;
 };
 
+// Activités faisables par les bonhommes
 struct Activity{
     bool talk;
 };
 
+// Liste des activités en cours par le bonhomme
 struct CurrentTasks {
     std::vector<Activity> activities;
 };
 
+// Initialisations des structures
 std::vector<Position> positions;
 std::vector<Velocity> velocities;
 std::vector<Size> sizes;
@@ -54,19 +67,31 @@ std::normal_distribution<float> random_vx(0.0f, 40.0f);
 std::normal_distribution<float> random_vy(0.0f, 40.0f);
 std::uniform_real_distribution<float> random_positive_negative_percent(-1.0f, 1.0f);
 
+// Variables globales
+int selected = -1;  // NPC sélectionné par un clic, -1 si aucun
+HPEN pen = CreatePen(PS_SOLID, 3, RGB(255, 0, 0));
+
+// Pré-initialisation de méthodes (C++ a un lecture séquentielle du code lors de la compilation)
 void UpdateMovement(float delta);
 void AddNPC(Position pos, Velocity vel, Size size, Personality pers, Mood mood, CurrentTasks currTasks);
+int FindNPCAt(int lclick_X, int lclick_Y);
 void UpdatePathfinding(float delta);
 void SociabilityChange(int i, float delta);
 int FindClosest(int i);
 void Wander(int i, float delta);
 
+
+// // // // // //
+//   WINDOWS   //
+// // // // // //
+
+// A expliquer
 LRESULT CALLBACK Wndproc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam){
-    switch (uMsg){
-        case WM_DESTROY:
+    switch (uMsg){                  // En fonction des messages Windows
+        case WM_DESTROY:            // Si on demande la fermeture de la fenêtre
             PostQuitMessage(0);
             return 0;
-        case WM_PAINT:
+        case WM_PAINT:              // Si on demande à dessiner
             {
                 PAINTSTRUCT ps;
                 HDC hdc = BeginPaint(hWnd, &ps);
@@ -74,7 +99,7 @@ LRESULT CALLBACK Wndproc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam){
 
                 RECT rc;
                 GetClientRect(hWnd, &rc);
-                HBITMAP hBitmap = CreateCompatibleBitmap(hdcMem, rc.right, rc.bottom);
+                HBITMAP hBitmap = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
                 
                 SelectObject(hdcMem, hBitmap);
 
@@ -82,7 +107,23 @@ LRESULT CALLBACK Wndproc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam){
 
                 for(int i = 0; i < positions.size(); i++){
                     Rectangle(hdcMem, (int) positions[i].x, (int) positions[i].y, (int) positions[i].x + (int) sizes[i].length, (int) positions[i].y + (int) sizes[i].height);
-                }                
+                }
+                
+                if(selected != -1){
+                    HGDIOBJ oldPen = SelectObject(hdcMem, pen);
+                    Rectangle(hdcMem, (int) positions[selected].x, (int) positions[selected].y, (int) positions[selected].x + (int) sizes[selected].length, (int) positions[selected].y + (int) sizes[selected].height);
+                    SelectObject(hdcMem, oldPen);
+
+                    SetBkMode(hdcMem, TRANSPARENT);                    
+                    Rectangle(hdcMem, rc.right - 150, rc.bottom - 200, rc.right, rc.bottom);
+                    TextOutA(hdcMem, rc.right - 140, rc.bottom - 190, std::to_string(selected).c_str(), std::to_string(selected).size());
+                    int extraversion = (int) (personalities[selected].extr * 100);
+                    std::string str_extr = std::to_string(extraversion) + " %";
+                    TextOutA(hdcMem, rc.right - 140, rc.bottom - 170, str_extr.c_str(), str_extr.size());
+                    int sociabilite = (int) (moods[selected].soci * 100);
+                    std::string str_soci = std::to_string(sociabilite) + " %";
+                    TextOutA(hdcMem, rc.right - 140, rc.bottom - 150, str_soci.c_str(), str_soci.size());
+                }
 
                 BitBlt(hdc, 0, 0, rc.right, rc.bottom, hdcMem, 0, 0, SRCCOPY);
                 DeleteObject(hBitmap);
@@ -91,11 +132,23 @@ LRESULT CALLBACK Wndproc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam){
                 EndPaint(hWnd, &ps);
             }
             return 0;
+        case WM_LBUTTONDOWN:
+            {
+                int x_lclick = GET_X_LPARAM(lParam);
+                int y_lclick = GET_Y_LPARAM(lParam);
+                selected = FindNPCAt(x_lclick, y_lclick);
+                if(selected != -1){
+                    // SetWindowTextA(hWnd, (std::to_string(x_lclick) + " , " + std::to_string(y_lclick)).c_str());
+                    SetWindowTextA(hWnd, std::to_string(selected).c_str());
+                }
+            }
+            return 0;
         default:
             return DefWindowProc(hWnd, uMsg, wParam, lParam);
     }
 }
 
+// Classe principale
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PSTR pCmdLine, int nCmdShow){
     WNDCLASS cl;
     cl.style = 0;
@@ -122,8 +175,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PSTR pCmdLine, 
     std::normal_distribution<float> stat(0.5f, 0.15f);
     std::uniform_real_distribution<float> dist_x(0.0f, 760.0f);
     std::uniform_real_distribution<float> dist_y(0.0f, 560.0f);
-    for(int i = 0; i < 5; i++){                                                     // 3 positions sur x
-        for(int j = 0; j < 3; j++){                                                 // 2 positions sur y
+    for(int i = 0; i < 5; i++){                                                     // 5 positions sur x
+        for(int j = 0; j < 3; j++){                                                 // 3 positions sur y
             Personality p;
             p.open = std::clamp(stat(rng), 0.0f, 1.0f);
             p.cons = std::clamp(stat(rng), 0.0f, 1.0f);
@@ -158,7 +211,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PSTR pCmdLine, 
             LARGE_INTEGER now;
             QueryPerformanceCounter(&now);
             float delta = (float) (now.QuadPart - counter.QuadPart) / frequency.QuadPart;
-            SetWindowTextA(hWnd, std::to_string(delta).c_str());
+            // SetWindowTextA(hWnd, std::to_string(delta).c_str());
             counter = now;
             InvalidateRect(hWnd, NULL, FALSE);
             UpdateMovement(delta);
@@ -169,6 +222,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PSTR pCmdLine, 
     return 0;
 }
 
+// Ajout de PNJ
 void AddNPC(Position pos, Velocity vel, Size size, Personality pers, Mood mood, CurrentTasks currTasks){
     positions.push_back(pos);
     velocities.push_back(vel);
@@ -178,8 +232,11 @@ void AddNPC(Position pos, Velocity vel, Size size, Personality pers, Mood mood, 
     currentTasks.push_back(currTasks);
 }
 
+// Vérification de collision 
 bool CheckCollision(int i, int j){
     bool ret = false;
+
+    // Détection de collision
     if(positions[i].x <= positions[j].x + sizes[j].length && positions[i].y <= positions[j].y + sizes[j].height &&
     positions[i].x + sizes[i].length > positions[j].x && positions[i].y + sizes[i].height > positions[j].y){
 
@@ -188,6 +245,7 @@ bool CheckCollision(int i, int j){
         float overlapY = std::min(positions[i].y + sizes[i].height, positions[j].y + sizes[j].height) - 
                         std::max(positions[i].y, positions[j].y);
 
+        // Correction de la collision
         if(overlapX < overlapY){
             float sep = (overlapX + 1.0f) * 0.5f;
             if(positions[i].x < positions[j].x){
@@ -239,6 +297,23 @@ bool CheckCollision(int i, int j){
     return ret;
 }
 
+// Vérifie si l'endroit où on a cliqué correspond à l'emplacement d'un NPC
+// Renvoie l'indice du NPC ou -1 si aucun trouvé
+int FindNPCAt(int lclick_X, int lclick_Y){
+    for(int i = 0; i < positions.size(); i++){
+        if(
+            lclick_X > positions[i].x && 
+            lclick_X < positions[i].x + sizes[i].length &&
+            lclick_Y > positions[i].y && 
+            lclick_Y < positions[i].y + sizes[i].length
+        ){
+            return i;
+        }
+    }
+
+    return -1;
+}
+
 void UpdateMovement(float delta){
     RECT rc;
     GetClientRect(hWnd, &rc);
@@ -288,7 +363,7 @@ void UpdatePathfinding(float delta){
                 velocities[i].vy = 0.0f;
                 currentTasks[i].activities[0].talk = true;
             }
-        } else if (moods[i].soci < 0.2f && longueur < 150.0f){                                            // Si on n'a plus de batterie sociale
+        } else if (moods[i].soci < 0.2f && longueur < 150.0f){ // Si on n'a plus de batterie sociale
             velocities[i].vx = (dx / longueur) * -80.0f;    // ON FUIT
             velocities[i].vy = (dy / longueur) * -80.0f;
             currentTasks[i].activities[0].talk = false;
