@@ -75,6 +75,7 @@ HPEN pen = CreatePen(PS_SOLID, 3, RGB(255, 0, 0));
 void UpdateMovement(float delta);
 void AddNPC(Position pos, Velocity vel, Size size, Personality pers, Mood mood, CurrentTasks currTasks);
 int FindNPCAt(int lclick_X, int lclick_Y);
+void ManualPathfinding(int selected, float dest_x, float dest_y);
 void UpdatePathfinding(float delta);
 void SociabilityChange(int i, float delta);
 int FindClosest(int i);
@@ -140,6 +141,15 @@ LRESULT CALLBACK Wndproc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam){
                 if(selected != -1){
                     // SetWindowTextA(hWnd, (std::to_string(x_lclick) + " , " + std::to_string(y_lclick)).c_str());
                     SetWindowTextA(hWnd, std::to_string(selected).c_str());
+                }
+            }
+            return 0;
+        case WM_RBUTTONDOWN:
+            {
+                if(selected != -1){
+                    int x_rclick = GET_X_LPARAM(lParam);
+                    int y_rclick = GET_Y_LPARAM(lParam);
+                    ManualPathfinding(selected, x_rclick, y_rclick);
                 }
             }
             return 0;
@@ -347,37 +357,59 @@ void UpdateMovement(float delta){
     }
 }
 
+void ManualPathfinding(int selected, float dest_x, float dest_y){
+    float dx = dest_x - positions[selected].x;
+    float dy = dest_y - positions[selected].y;
+    float longueur = sqrt(dx*dx + dy*dy);
+    if(longueur > 50.0f){                          
+        velocities[selected].vx = (dx / longueur) * 40.0f; // On se rapproche à une vitesse de 40f
+        velocities[selected].vy = (dy / longueur) * 40.0f;
+    } else {                                        
+        velocities[selected].vx = 0.0f;                    // On s'arrête
+        velocities[selected].vy = 0.0f;
+    }
+}
+
 void UpdatePathfinding(float delta){
-    for(int i = 0; i < positions.size(); i++){
-        int j = FindClosest(i);
-        float dx = positions[j].x - positions[i].x;
-        float dy = positions[j].y - positions[i].y;
-        float longueur = sqrt(dx*dx + dy*dy);
-        if(moods[i].soci > 0.5f){                           // Si on a encore de la batterie sociale
-            if(longueur > 50.0f){                           // Et qu'on n'est pas assez proche du plus proche
-                velocities[i].vx = (dx / longueur) * 40.0f; // On se rapproche à une vitesse de 40f
-                velocities[i].vy = (dy / longueur) * 40.0f;
-                currentTasks[i].activities[0].talk = false;
-            } else {                                        // Si on est assez proche
-                velocities[i].vx = 0.0f;                    // On s'arrête
-                velocities[i].vy = 0.0f;
-                currentTasks[i].activities[0].talk = true;
+    if(positions.size() != 1){
+        for(int i = 0; i < positions.size(); i++){
+            int j = FindClosest(i);
+            float dx, dy;
+            if(j != -1){
+                dx = positions[j].x - positions[i].x;
+                dy = positions[j].y - positions[i].y;
+            } else {
+                dx = velocities[i].vx / 40.0f;
+                dy = velocities[i].vy / 40.0f;
             }
-        } else if (moods[i].soci < 0.2f && longueur < 150.0f){ // Si on n'a plus de batterie sociale
-            velocities[i].vx = (dx / longueur) * -80.0f;    // ON FUIT
-            velocities[i].vy = (dy / longueur) * -80.0f;
-            currentTasks[i].activities[0].talk = false;
-        } else {
-            if(longueur > 50.0f){
-                Wander(i, delta);
+            
+            float longueur = sqrt(dx*dx + dy*dy);
+            if(moods[i].soci > 0.5f){                           // Si on a encore de la batterie sociale
+                if(longueur > 50.0f){                           // Et qu'on n'est pas assez proche du plus proche
+                    velocities[i].vx = (dx / longueur) * 40.0f; // On se rapproche à une vitesse de 40f
+                    velocities[i].vy = (dy / longueur) * 40.0f;
+                    currentTasks[i].activities[0].talk = false;
+                } else {                                        // Si on est assez proche
+                    velocities[i].vx = 0.0f;                    // On s'arrête
+                    velocities[i].vy = 0.0f;
+                    currentTasks[i].activities[0].talk = true;
+                }
+            } else if (moods[i].soci < 0.2f && longueur < 150.0f){ // Si on n'a plus de batterie sociale
+                velocities[i].vx = (dx / longueur) * -80.0f;    // ON FUIT
+                velocities[i].vy = (dy / longueur) * -80.0f;
                 currentTasks[i].activities[0].talk = false;
             } else {
-                velocities[i].vx = 0.0f;
-                velocities[i].vy = 0.0f;
-                currentTasks[i].activities[0].talk = true;
+                if(longueur > 50.0f){
+                    Wander(i, delta);
+                    currentTasks[i].activities[0].talk = false;
+                } else {
+                    velocities[i].vx = 0.0f;
+                    velocities[i].vy = 0.0f;
+                    currentTasks[i].activities[0].talk = true;
+                }
             }
+            SociabilityChange(i, delta);
         }
-        SociabilityChange(i, delta);
     }
 
     /*
@@ -406,17 +438,20 @@ void UpdatePathfinding(float delta){
 int FindClosest(int i){
     float minDist = 100000.0f;
     int closest = -1;
-    for(int j = 0; j < positions.size(); j++){
-        if(j != i){
-            float dx = positions[j].x - positions[i].x;
-            float dy = positions[j].y - positions[i].y;
-            float longueur = sqrt(dx*dx + dy*dy);
-            if(longueur < minDist){
-                minDist = longueur;
-                closest = j;
+    if(positions.size() != 1){
+        for(int j = 0; j < positions.size(); j++){
+            if(j != i){
+                float dx = positions[j].x - positions[i].x;
+                float dy = positions[j].y - positions[i].y;
+                float longueur = sqrt(dx*dx + dy*dy);
+                if(longueur < minDist){
+                    minDist = longueur;
+                    closest = j;
+                }
             }
         }
     }
+    
     return closest;
 }
 
