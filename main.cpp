@@ -49,9 +49,9 @@ struct Activity{
     bool talk;
 };
 
-// Liste des activités en cours par le bonhomme
-struct CurrentTasks {
-    std::vector<Activity> activities;
+// Liste des besoins vitaux des bonhommes
+struct Needs{
+    float energy;
 };
 
 // Initialisations des structures
@@ -60,7 +60,8 @@ std::vector<Velocity> velocities;
 std::vector<Size> sizes;
 std::vector<Personality> personalities;
 std::vector<Mood> moods;
-std::vector<CurrentTasks> currentTasks;
+std::vector<Position> foodPositions;
+std::vector<Needs> needs;
 
 std::mt19937 rng(std::random_device{}());
 std::normal_distribution<float> random_vx(0.0f, 40.0f);
@@ -70,16 +71,20 @@ std::uniform_real_distribution<float> random_positive_negative_percent(-1.0f, 1.
 // Variables globales
 int selected = -1;  // NPC sélectionné par un clic, -1 si aucun
 HPEN pen = CreatePen(PS_SOLID, 3, RGB(255, 0, 0));
+HBRUSH brush = CreateSolidBrush(RGB(0,255,0));
 
 // Pré-initialisation de méthodes (C++ a un lecture séquentielle du code lors de la compilation)
 void UpdateMovement(float delta);
-void AddNPC(Position pos, Velocity vel, Size size, Personality pers, Mood mood, CurrentTasks currTasks);
+void AddNPC(Position pos, Velocity vel, Size size, Personality pers, Mood mood, Needs needs);
 int FindNPCAt(int lclick_X, int lclick_Y);
 void ManualPathfinding(int selected, float dest_x, float dest_y);
 void UpdatePathfinding(float delta);
 void SociabilityChange(int i, float delta);
 int FindClosest(int i);
+int FindClosestFood(int i);
 void Wander(int i, float delta);
+void UpdateNeeds(float delta);
+bool Touches(int i, int j);
 
 
 // // // // // //
@@ -106,6 +111,13 @@ LRESULT CALLBACK Wndproc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam){
 
                 FillRect(hdcMem, &ps.rcPaint, (HBRUSH) (COLOR_WINDOW+1));
 
+                // Dessin de la nourriture
+                HGDIOBJ oldObject = SelectObject(hdcMem, brush);
+                for(int i = 0; i < foodPositions.size(); i++){
+                    Ellipse(hdcMem, (int) foodPositions[i].x, (int) foodPositions[i].y, (int) foodPositions[i].x + 10, (int) foodPositions[i].y + 10);
+                }
+                SelectObject(hdcMem, oldObject);
+
                 for(int i = 0; i < positions.size(); i++){
                     Rectangle(hdcMem, (int) positions[i].x, (int) positions[i].y, (int) positions[i].x + (int) sizes[i].length, (int) positions[i].y + (int) sizes[i].height);
                 }
@@ -124,6 +136,10 @@ LRESULT CALLBACK Wndproc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam){
                     int sociabilite = (int) (moods[selected].soci * 100);
                     std::string str_soci = std::to_string(sociabilite) + " %";
                     TextOutA(hdcMem, rc.right - 140, rc.bottom - 150, str_soci.c_str(), str_soci.size());
+
+                    int nrj = (int) (needs[selected].energy * 100);
+                    std::string str_nrj = std::to_string(nrj) + " %";
+                    TextOutA(hdcMem, rc.right - 140, rc.bottom - 130, str_nrj.c_str(), str_nrj.size());
                 }
 
                 BitBlt(hdc, 0, 0, rc.right, rc.bottom, hdcMem, 0, 0, SRCCOPY);
@@ -185,8 +201,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PSTR pCmdLine, 
     std::normal_distribution<float> stat(0.5f, 0.15f);
     std::uniform_real_distribution<float> dist_x(0.0f, 760.0f);
     std::uniform_real_distribution<float> dist_y(0.0f, 560.0f);
-    for(int i = 0; i < 5; i++){                                                     // 5 positions sur x
-        for(int j = 0; j < 3; j++){                                                 // 3 positions sur y
+    for(int i = 0; i < 2; i++){                                                     // 5 positions sur x
+        for(int j = 0; j < 2; j++){                                                 // 3 positions sur y
             Personality p;
             p.open = std::clamp(stat(rng), 0.0f, 1.0f);
             p.cons = std::clamp(stat(rng), 0.0f, 1.0f);
@@ -201,9 +217,20 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PSTR pCmdLine, 
             act.talk = false;
             std::vector<Activity> activities;
             activities.push_back(act);
-            CurrentTasks currTasks;
-            currTasks.activities = activities;
-            AddNPC({pos_x, pos_y}, {random_vx(rng), random_vx(rng)}, {40.0f, 40.0f}, p, {p.extr}, currTasks);
+
+            Needs nds;
+            nds.energy = 1.0f;
+
+            AddNPC({pos_x, pos_y}, {random_vx(rng), random_vx(rng)}, {40.0f, 40.0f}, p, {p.extr}, nds);
+        }
+    }
+
+    for(int i = 0; i < 5; i++){                                                     // 5 positions sur x
+        for(int j = 0; j < 4; j++){                                                 // 3 positions sur y
+            float pos_x = dist_x(rng);
+            float pos_y = dist_y(rng);
+
+            foodPositions.push_back({pos_x, pos_y});
         }
     }
 
@@ -224,6 +251,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PSTR pCmdLine, 
             // SetWindowTextA(hWnd, std::to_string(delta).c_str());
             counter = now;
             InvalidateRect(hWnd, NULL, FALSE);
+            UpdateNeeds(delta);
             UpdateMovement(delta);
             UpdatePathfinding(delta);
         }
@@ -233,13 +261,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PSTR pCmdLine, 
 }
 
 // Ajout de PNJ
-void AddNPC(Position pos, Velocity vel, Size size, Personality pers, Mood mood, CurrentTasks currTasks){
+void AddNPC(Position pos, Velocity vel, Size size, Personality pers, Mood mood, Needs nds){
     positions.push_back(pos);
     velocities.push_back(vel);
     sizes.push_back(size);
     personalities.push_back(pers);
     moods.push_back(mood);
-    currentTasks.push_back(currTasks);
+    needs.push_back(nds);
 }
 
 // Vérification de collision 
@@ -307,6 +335,19 @@ bool CheckCollision(int i, int j){
     return ret;
 }
 
+bool Touches(int i, int j){
+    bool ret = false;
+
+    if( positions[i].x <= foodPositions[j].x + 10 && 
+        positions[i].y <= foodPositions[j].y + 10 &&
+        positions[i].x + sizes[i].length > foodPositions[j].x && 
+        positions[i].y + sizes[i].height > foodPositions[j].y){
+            ret = true;
+    }
+
+    return ret;
+}
+
 // Vérifie si l'endroit où on a cliqué correspond à l'emplacement d'un NPC
 // Renvoie l'indice du NPC ou -1 si aucun trouvé
 int FindNPCAt(int lclick_X, int lclick_Y){
@@ -315,7 +356,7 @@ int FindNPCAt(int lclick_X, int lclick_Y){
             lclick_X > positions[i].x && 
             lclick_X < positions[i].x + sizes[i].length &&
             lclick_Y > positions[i].y && 
-            lclick_Y < positions[i].y + sizes[i].length
+            lclick_Y < positions[i].y + sizes[i].height
         ){
             return i;
         }
@@ -357,6 +398,7 @@ void UpdateMovement(float delta){
     }
 }
 
+
 void ManualPathfinding(int selected, float dest_x, float dest_y){
     float dx = dest_x - positions[selected].x;
     float dy = dest_y - positions[selected].y;
@@ -371,6 +413,28 @@ void ManualPathfinding(int selected, float dest_x, float dest_y){
 }
 
 void UpdatePathfinding(float delta){
+    for(int i = 0; i < positions.size(); i++){
+        int j = FindClosestFood(i);
+
+        float dx, dy;
+        if(j != -1 && needs[i].energy < 0.5f){
+            dx = foodPositions[j].x - positions[i].x;
+            dy = foodPositions[j].y - positions[i].y;
+            float longueur = sqrt(dx*dx + dy*dy);
+            if(!Touches(i, j)){
+                velocities[i].vx = (dx / longueur) * 40.0f; // On se rapproche à une vitesse de 40f
+                velocities[i].vy = (dy / longueur) * 40.0f;
+            } else {
+                needs[i].energy += 0.5f;
+                std::clamp(needs[i].energy, 0.0f, 1.0f);
+                foodPositions.erase(foodPositions.begin() + j);
+            }
+        } else {
+            Wander(i, delta);
+        }
+    }
+
+    /*
     if(positions.size() != 1){
         for(int i = 0; i < positions.size(); i++){
             int j = FindClosest(i);
@@ -384,6 +448,8 @@ void UpdatePathfinding(float delta){
             }
             
             float longueur = sqrt(dx*dx + dy*dy);
+
+            /*
             if(moods[i].soci > 0.5f){                           // Si on a encore de la batterie sociale
                 if(longueur > 50.0f){                           // Et qu'on n'est pas assez proche du plus proche
                     velocities[i].vx = (dx / longueur) * 40.0f; // On se rapproche à une vitesse de 40f
@@ -410,7 +476,7 @@ void UpdatePathfinding(float delta){
             }
             SociabilityChange(i, delta);
         }
-    }
+    }*/
 
     /*
     if(targets.size() != 0 && positions.size() != 0){
@@ -455,12 +521,31 @@ int FindClosest(int i){
     return closest;
 }
 
+int FindClosestFood(int i){
+    float minDist = 100000.0f;
+    int closest = -1;
+    if(foodPositions.size() != 0){
+        for(int j = 0; j < foodPositions.size(); j++){
+            float dx = foodPositions[j].x - positions[i].x;
+            float dy = foodPositions[j].y - positions[i].y;
+            float longueur = sqrt(dx*dx + dy*dy);
+            if(longueur < minDist){
+                minDist = longueur;
+                closest = j;
+            }
+        }
+    }
+    
+    return closest;
+}
+
 float GetDistance(int i, int j){
     float dx = positions[j].x - positions[i].x;
     float dy = positions[j].y - positions[i].y;
     return sqrt(dx*dx + dy*dy);
 }
 
+/*
 void SociabilityChange(int i, float delta){
     float extraversion = personalities[i].extr;
 
@@ -472,6 +557,13 @@ void SociabilityChange(int i, float delta){
             moods[i].soci += 0.1f * personalities[i].extr * delta;
             moods[i].soci = std::clamp(moods[i].soci, 0.0f, personalities[i].extr);
         }
+    }
+}*/
+
+void UpdateNeeds(float delta){
+    for(int i = 0; i < positions.size(); i++){
+        needs[i].energy -= 0.05f * delta;
+        needs[i].energy = std::clamp(needs[i].energy, 0.0f, 1.0f);
     }
 }
 
